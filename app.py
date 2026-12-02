@@ -4,14 +4,12 @@ import sqlite3
 import hashlib
 import secrets
 import hmac
-import re
-import base64
-
 from pathlib import Path
+from datetime import datetime
 
-# ==========================================
+# --------------------------------------------------
 # 1. APPLICATION CONFIGURATION
-# ==========================================
+# --------------------------------------------------
 
 st.set_page_config(
     page_title="DevOps Learning Hub",
@@ -19,20 +17,30 @@ st.set_page_config(
     layout="wide"
 )
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-NOTES_DIR = BASE_DIR / "notes"
-DB_PATH = DATA_DIR / "users.db"
+APP_TITLE = "DevOps Learning Hub"
+DB_FOLDER = Path("data")
+DB_PATH = DB_FOLDER / "users.db"
+NOTES_FOLDER = Path("notes")
 
-DATA_DIR.mkdir(exist_ok=True)
+TOPICS = {
+    "Linux": "🐧",
+    "AWS": "☁️",
+    "GitHub": "🐙",
+    "Docker": "🐳",
+    "Kubernetes": "☸️",
+    "Jenkins": "⚙️",
+    "Monitoring": "📊"
+}
 
-TOPICS = ["Linux", "AWS", "GitHub"]
+PBKDF2_ITERATIONS = 310000
 
-# ==========================================
-# 2. DATABASE CONNECTION
-# ==========================================
+
+# --------------------------------------------------
+# 2. DATABASE CONFIGURATION
+# --------------------------------------------------
 
 def get_connection():
+    DB_FOLDER.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(DB_PATH)
 
 
@@ -41,73 +49,72 @@ def create_database():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL COLLATE NOCASE UNIQUE,
-                email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 password_hash TEXT NOT NULL,
                 salt TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TEXT NOT NULL
             )
         """)
+        conn.commit()
 
 
-create_database()
+# --------------------------------------------------
+# 3. PASSWORD SECURITY
+# --------------------------------------------------
 
-# ==========================================
-# 3. PASSWORD HASHING
-# ==========================================
-
-def hash_password(password, salt=None):
-    if salt is None:
-        salt = secrets.token_bytes(16)
-    else:
-        salt = bytes.fromhex(salt)
-
+def hash_password(password, salt):
     password_hash = hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
-        salt,
-        310000
+        bytes.fromhex(salt),
+        PBKDF2_ITERATIONS
     )
-
-    return password_hash.hex(), salt.hex()
-
-
-def verify_password(password, stored_hash, salt):
-    calculated_hash, _ = hash_password(password, salt)
-
-    return hmac.compare_digest(
-        calculated_hash,
-        stored_hash
-    )
+    return password_hash.hex()
 
 
-# ==========================================
+def verify_password(password, salt, stored_hash):
+    calculated_hash = hash_password(password, salt)
+    return hmac.compare_digest(calculated_hash, stored_hash)
+
+
+# --------------------------------------------------
 # 4. USER REGISTRATION
-# ==========================================
+# --------------------------------------------------
 
 def register_user(username, email, password):
-
     username = username.strip()
     email = email.strip().lower()
 
-    if not re.fullmatch(r"[A-Za-z0-9_]{3,30}", username):
-        return False, "Username must be 3-30 characters (letters, numbers or underscore)."
+    if not username or not email or not password:
+        return False, "Please fill in all fields."
 
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+    if len(username) < 3:
+        return False, "Username must contain at least 3 characters."
+
+    if "@" not in email or "." not in email.split("@")[-1]:
         return False, "Please enter a valid email address."
 
     if len(password) < 8:
         return False, "Password must contain at least 8 characters."
 
-    password_hash, salt = hash_password(password)
+    salt = secrets.token_hex(16)
+    password_hash = hash_password(password, salt)
 
     try:
         with get_connection() as conn:
             conn.execute("""
                 INSERT INTO users
-                (username, email, password_hash, salt)
-                VALUES (?, ?, ?, ?)
-            """, (username, email, password_hash, salt))
+                (username, email, password_hash, salt, created_at)
+                VALUES (?, ?, ?, ?, ?)
+            """, (
+                username,
+                email,
+                password_hash,
+                salt,
+                datetime.now().isoformat(timespec="seconds")
+            ))
+            conn.commit()
 
         return True, "Registration successful! Please log in."
 
@@ -115,36 +122,36 @@ def register_user(username, email, password):
         return False, "Username or email already exists."
 
 
-# ==========================================
+# --------------------------------------------------
 # 5. USER LOGIN
-# ==========================================
+# --------------------------------------------------
 
-def authenticate_user(identifier, password):
-
-    identifier = identifier.strip()
+def login_user(username, password):
+    username = username.strip()
 
     with get_connection() as conn:
         user = conn.execute("""
             SELECT username, password_hash, salt
             FROM users
             WHERE username = ? COLLATE NOCASE
-               OR email = ? COLLATE NOCASE
-        """, (identifier, identifier)).fetchone()
+        """, (username,)).fetchone()
 
     if user is None:
         return False
 
-    username, stored_hash, salt = user
+    stored_username, stored_hash, salt = user
 
-    if verify_password(password, stored_hash, salt):
-        return username
+    if verify_password(password, salt, stored_hash):
+        st.session_state.logged_in = True
+        st.session_state.username = stored_username
+        return True
 
     return False
 
 
-# ==========================================
-# 6. SESSION MANAGEMENT
-# ==========================================
+# --------------------------------------------------
+# 6. SESSION STATE
+# --------------------------------------------------
 
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
@@ -153,144 +160,92 @@ if "username" not in st.session_state:
     st.session_state.username = ""
 
 
-# ==========================================
-# 7. APPLICATION STYLING
-# ==========================================
+# --------------------------------------------------
+# 7. APPLICATION HEADER
+# --------------------------------------------------
 
-st.markdown("""
-<style>
-    .main-title {
-        font-size: 38px;
-        font-weight: bold;
-        color: #2563eb;
-    }
-
-    .subtitle {
-        font-size: 17px;
-        color: gray;
-    }
-
-    .topic-card {
-        padding: 20px;
-        border-radius: 12px;
-        background-color: rgba(128,128,128,0.10);
-        margin-bottom: 12px;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-
-# ==========================================
-# 8. LOGIN AND REGISTRATION PAGE
-# ==========================================
-
-def login_page():
-
-    st.markdown(
-        '<p class="main-title">🚀 DevOps Learning Hub</p>',
-        unsafe_allow_html=True
+def show_header():
+    st.title("🚀 DevOps Learning Hub")
+    st.caption(
+        "Your learning platform for Linux, AWS, GitHub, "
+        "Docker, Kubernetes and DevOps technologies."
     )
-
-    st.markdown(
-        '<p class="subtitle">Learn Linux | AWS | GitHub | DevOps</p>',
-        unsafe_allow_html=True
-    )
-
     st.divider()
 
-    left, center, right = st.columns([1, 2, 1])
 
-    with center:
+# --------------------------------------------------
+# 8. LOGIN AND REGISTRATION PAGE
+# --------------------------------------------------
 
-        login_tab, register_tab = st.tabs(
-            ["🔐 Login", "📝 Register"]
-        )
+def authentication_page():
 
-        # -------- LOGIN --------
+    show_header()
 
-        with login_tab:
+    st.subheader("Welcome to DevOps Learning Hub")
+    st.write(
+        "Create an account or log in to access your "
+        "DevOps learning materials."
+    )
 
-            st.subheader("Welcome Back!")
+    login_tab, register_tab = st.tabs([
+        "🔐 Login",
+        "📝 Register"
+    ])
 
-            with st.form("login_form"):
+    with login_tab:
 
-                identifier = st.text_input(
-                    "Username or Email"
-                )
+        st.subheader("Login to your account")
 
-                password = st.text_input(
-                    "Password",
-                    type="password"
-                )
+        with st.form("login_form"):
 
-                login_button = st.form_submit_button(
-                    "Login",
-                    use_container_width=True
-                )
+            username = st.text_input("Username")
+            password = st.text_input(
+                "Password",
+                type="password"
+            )
+
+            login_button = st.form_submit_button(
+                "Login",
+                use_container_width=True
+            )
 
             if login_button:
 
-                if not identifier or not password:
-                    st.error("Please enter your login details.")
+                if not username or not password:
+                    st.error("Please enter username and password.")
+
+                elif login_user(username, password):
+                    st.success("Login successful!")
+                    st.rerun()
 
                 else:
-                    result = authenticate_user(
-                        identifier,
-                        password
-                    )
+                    st.error("Invalid username or password.")
 
-                    if result:
-                        st.session_state.logged_in = True
-                        st.session_state.username = result
+    with register_tab:
 
-                        st.success("Login successful!")
-                        st.rerun()
+        st.subheader("Create a new account")
 
-                    else:
-                        st.error("Invalid username/email or password.")
+        with st.form("register_form"):
 
-        # -------- REGISTRATION --------
+            new_username = st.text_input("Choose Username")
+            new_email = st.text_input("Email Address")
+            new_password = st.text_input(
+                "Create Password",
+                type="password"
+            )
+            confirm_password = st.text_input(
+                "Confirm Password",
+                type="password"
+            )
 
-        with register_tab:
-
-            st.subheader("Create Your Account")
-
-            with st.form("register_form"):
-
-                new_username = st.text_input(
-                    "Choose Username"
-                )
-
-                new_email = st.text_input(
-                    "Email Address"
-                )
-
-                new_password = st.text_input(
-                    "Create Password",
-                    type="password"
-                )
-
-                confirm_password = st.text_input(
-                    "Confirm Password",
-                    type="password"
-                )
-
-                register_button = st.form_submit_button(
-                    "Create Account",
-                    use_container_width=True
-                )
+            register_button = st.form_submit_button(
+                "Create Account",
+                use_container_width=True
+            )
 
             if register_button:
 
-                if not all([
-                    new_username,
-                    new_email,
-                    new_password,
-                    confirm_password
-                ]):
-                    st.error("Please fill in all fields.")
-
-                elif new_password != confirm_password:
+                if new_password != confirm_password:
                     st.error("Passwords do not match.")
 
                 else:
@@ -306,160 +261,167 @@ def login_page():
                         st.error(message)
 
 
-# ==========================================
-# 9. DASHBOARD
-# ==========================================
+# --------------------------------------------------
+# 9. MARKDOWN NOTES DISPLAY
+# --------------------------------------------------
+
+def display_markdown(file_path):
+
+    try:
+        content = file_path.read_text(encoding="utf-8")
+
+        st.markdown(content)
+
+    except UnicodeDecodeError:
+        st.error("Unable to read this Markdown file's encoding.")
+
+    except OSError as error:
+        st.error(f"Unable to open the file: {error}")
+
+
+# --------------------------------------------------
+# 10. PDF NOTES DISPLAY
+# --------------------------------------------------
+
+def display_pdf(file_path):
+
+    try:
+        pdf_content = file_path.read_bytes()
+
+        st.download_button(
+            label=f"📥 Download {file_path.name}",
+            data=pdf_content,
+            file_name=file_path.name,
+            mime="application/pdf",
+            use_container_width=True
+        )
+
+    except OSError as error:
+        st.error(f"Unable to open the PDF: {error}")
+
+
+# --------------------------------------------------
+# 11. TOPIC-WISE LEARNING CONTENT
+# --------------------------------------------------
+
+def show_topic_content(topic):
+
+    topic_folder = NOTES_FOLDER / topic
+
+    st.header(f"{TOPICS.get(topic, '📚')} {topic} Learning")
+
+    st.write(
+        f"Explore learning materials and practical examples "
+        f"for {topic}."
+    )
+
+    if not topic_folder.exists():
+        st.warning(
+            f"The {topic} notes folder does not exist yet."
+        )
+        return
+
+    md_files = sorted(topic_folder.glob("*.md"))
+    pdf_files = sorted(topic_folder.glob("*.pdf"))
+
+    if not md_files and not pdf_files:
+        st.info(
+            f"No learning materials found in the {topic} folder. "
+            "Add Markdown or PDF files to get started."
+        )
+        return
+
+    # Display Markdown chapters
+    if md_files:
+
+        st.subheader("📖 Learning Chapters")
+
+        selected_md = st.selectbox(
+            "Select a chapter",
+            md_files,
+            format_func=lambda file: file.stem.replace(
+                "_", " "
+            ).replace("-", " ").title(),
+            key=f"markdown_{topic}"
+        )
+
+        if selected_md:
+
+            st.divider()
+
+            display_markdown(selected_md)
+
+    # Display PDF resources
+    if pdf_files:
+
+        st.divider()
+        st.subheader("📄 PDF Resources")
+
+        for pdf_file in pdf_files:
+
+            with st.expander(f"📕 {pdf_file.name}"):
+
+                display_pdf(pdf_file)
+
+
+# --------------------------------------------------
+# 12. DASHBOARD
+# --------------------------------------------------
 
 def dashboard():
 
-    st.sidebar.title("🚀 DevOps Hub")
+    show_header()
 
-    st.sidebar.write(
-        f"Welcome, **{st.session_state.username}**"
+    # Sidebar
+    st.sidebar.title("🚀 Learning Menu")
+
+    st.sidebar.success(
+        f"Logged in as {st.session_state.username}"
+    )
+
+    selected_topic = st.sidebar.selectbox(
+        "Choose a learning topic",
+        list(TOPICS.keys())
     )
 
     st.sidebar.divider()
 
-    selected_topic = st.sidebar.selectbox(
-        "Choose Learning Topic",
-        TOPICS
-    )
-
     if st.sidebar.button(
-        "Logout",
+        "🚪 Logout",
         use_container_width=True
     ):
+
         st.session_state.logged_in = False
         st.session_state.username = ""
         st.rerun()
 
-    st.markdown(
-        '<p class="main-title">DevOps Learning Dashboard</p>',
-        unsafe_allow_html=True
+    # Main dashboard
+    st.subheader(
+        f"Welcome, {st.session_state.username}! 👋"
     )
 
     st.write(
-        "Your one-stop destination for learning DevOps technologies."
+        "Select a topic from the sidebar to start learning."
     )
-
-    # Count PDF files
-
-    total_pdfs = sum(
-        len(list((NOTES_DIR / topic).glob("*.pdf")))
-        if (NOTES_DIR / topic).exists() else 0
-        for topic in TOPICS
-    )
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric("Learning Topics", len(TOPICS))
-    col2.metric("Available PDF Notes", total_pdfs)
-    col3.metric("Account", st.session_state.username)
 
     st.divider()
 
-    # Topic cards
+    show_topic_content(selected_topic)
 
-    st.subheader("📚 Learning Categories")
 
-    topic_col1, topic_col2, topic_col3 = st.columns(3)
+# --------------------------------------------------
+# 13. APPLICATION ENTRY POINT
+# --------------------------------------------------
 
-    topic_details = [
-        (" Linux", "Commands, permissions and shell scripting"),
-        ("☁️WS", "EC2, S3, IAM and cloud infrastructure"),
-        (" GitHub", "Git, repositories and GitHub Actions"),
-        (" Docker", "Commands, images, containers"),
-        (" Kubernetes", "Commands, Architecture, nodes, pods")
-    ]
+def main():
 
-    for col, (title, description) in zip(
-        [topic_col1, topic_col2, topic_col3],
-        topic_details
-    ):
-        with col:
-            st.markdown(
-                f"""
-                <div class="topic-card">
-                    <h3>{title}</h3>
-                    <p>{description}</p>
-                </div>
-                """,
-                unsafe_allow_html=True
-            )
+    create_database()
 
-    # ======================================
-    # 10. PDF NOTES SECTION
-    # ======================================
-
-    st.divider()
-
-    st.header(f"📖 {selected_topic} Study Materials")
-
-    topic_folder = NOTES_DIR / selected_topic
-
-    if not topic_folder.exists():
-        topic_folder.mkdir(parents=True, exist_ok=True)
-
-    pdf_files = sorted(topic_folder.glob("*.pdf"))
-
-    if not pdf_files:
-
-        st.info(
-            f"No PDF notes found in {selected_topic}. "
-            "Add PDF files to the corresponding notes folder."
-        )
-
-        st.code(
-            f"notes/{selected_topic}/your_notes.pdf",
-            language="text"
-        )
-
+    if st.session_state.logged_in:
+        dashboard()
     else:
-
-        st.write(f"Found {len(pdf_files)} PDF file(s).")
-
-        for pdf_file in pdf_files:
-
-            with st.expander(f"📄 {pdf_file.stem}"):
-
-                pdf_data = pdf_file.read_bytes()
-
-                st.download_button(
-                    label="⬇️ Download PDF",
-                    data=pdf_data,
-                    file_name=pdf_file.name,
-                    mime="application/pdf",
-                    key=f"download_{selected_topic}_{pdf_file.name}"
-                )
-
-                # PDF preview
-
-                encoded_pdf = base64.b64encode(
-                    pdf_data
-                ).decode("utf-8")
-
-                st.components.v1.html(
-                    f"""
-                    <iframe
-                        src="data:application/pdf;base64,{encoded_pdf}"
-                        width="100%"
-                        height="650"
-                        style="border: none;">
-                    </iframe>
-                    """,
-                    height=670,
-                    scrolling=True
-                )
+        authentication_page()
 
 
-# ==========================================
-# 11. MAIN APPLICATION
-# ==========================================
-
-if st.session_state.logged_in:
-
-    dashboard()
-
-else:
-
-    login_page()
+if __name__ == "__main__":
+    main()
